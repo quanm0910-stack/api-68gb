@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: tx-v3-predictor-api
+    name: api-68gb-done
     runtime: python
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn --workers 1 --timeout 60 app:app --bind 0.0.0.0:$PORT
