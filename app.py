@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-TX Predictor API v3 — 3 route:
-  - /api/history  : lấy lịch sử phiên từ API gốc
-  - /api/hu       : dự đoán phiên kế tiếp
-  - /api/thongke  : thống kê đúng / sai & danh sách phiên dự đoán
+TX Predictor API v3 — Chạy ổn định trên Render
+Endpoints:
+  - GET  /             : thông tin API & danh sách endpoint
+  - GET  /api/history  : lấy lịch sử phiên từ API gốc
+  - GET/POST /api/hu   : dự đoán phiên kế tiếp
+  - GET/POST /api/thongke : thống kê đúng / sai & danh sách phiên
 """
 
 import json
@@ -20,6 +22,7 @@ from thuat_toan_v3 import (
     DECAY,
     PREDICTORS,
     WARMUP,
+    Tables,
     _ensemble,
     _weights_from_stats,
     analyze,
@@ -72,13 +75,22 @@ def cors_preflight(_: Any = None):
     return ("", 204)
 
 
+@app.errorhandler(404)
+def handle_404(_: Exception):
+    return _json_response({
+        "success": False,
+        "error": "Not Found",
+        "endpoints": ["/", "/api/history", "/api/hu", "/api/thongke"],
+    }, status=404)
+
+
 @app.errorhandler(Exception)
 def handle_error(e: Exception):
     code = getattr(e, "code", 500)
     if not isinstance(code, int):
         code = 500
     log.exception("Unhandled error: %s", e)
-    return jsonify({"success": False, "error": str(e), "code": code}), code
+    return _json_response({"success": False, "error": str(e), "code": code}, status=code)
 
 
 def _json_response(data: Any, status: int = 200) -> Response:
@@ -128,7 +140,6 @@ def _extract_dice(item: Dict[str, Any]) -> Tuple[List[int], Optional[int]]:
     low = {str(k).lower(): v for k, v in item.items()}
     dices: List[int] = []
 
-    # Dạng 3 xúc xắc tách lẻ: xuc_xac1, xuc_xac2, xuc_xac3 hoặc dice1..3
     for prefix in ("xuc_xac", "xucxac", "dice", "xx"):
         vals: List[int] = []
         for i in (1, 2, 3):
@@ -144,7 +155,6 @@ def _extract_dice(item: Dict[str, Any]) -> Tuple[List[int], Optional[int]]:
             dices = vals
             break
 
-    # Dạng mảng xúc xắc: [3, 4, 4] hoặc chuỗi "3-4-4"
     if not dices:
         raw_dice = _pick_key(item, DICE_ARR_KEYS)
         if isinstance(raw_dice, (list, tuple)):
@@ -169,9 +179,6 @@ def _extract_dice(item: Dict[str, Any]) -> Tuple[List[int], Optional[int]]:
             tot = None
     if tot is None:
         tot = dice_to_total(dices) if len(dices) == 3 else dice_to_total(item)
-
-    if not dices and tot is not None:
-        pass
 
     return dices, tot
 
@@ -236,11 +243,9 @@ def _extract_upstream_rows(payload: Any) -> List[Dict[str, Any]]:
             "chi_tiet_str": chi_tiet_str,
         })
 
-    # Sắp xếp tăng dần theo số phiên nếu toàn bộ là số nguyên
     if parsed and all(isinstance(r["phien"], int) for r in parsed):
         parsed.sort(key=lambda r: r["phien"])
 
-    # Loại bỏ phiên trùng lặp
     seen = set()
     uniq: List[Dict[str, Any]] = []
     for r in parsed:
@@ -337,8 +342,6 @@ def _build_hu_payload(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _build_thongke_payload(rows: List[Dict[str, Any]], hu_payload: Dict[str, Any]) -> Dict[str, Any]:
-    from thuat_toan_v3 import Tables
-
     seq = [r["tx"] for r in rows]
     totals = [r.get("tong") for r in rows]
     tb = Tables()
@@ -372,7 +375,6 @@ def _build_thongke_payload(rows: List[Dict[str, Any]], hu_payload: Dict[str, Any
             else:
                 wrong += 1
 
-            # Ước lượng tỉ lệ theo độ đồng thuận
             ti_le = round(max(50.0, min(95.0, abs(p_t - 0.5) * 100 + 50.0)), 1)
             history_evals.append({
                 "phien du doan": r["phien"],
@@ -416,8 +418,21 @@ def _build_thongke_payload(rows: List[Dict[str, Any]], hu_payload: Dict[str, Any
 
 
 # ═══════════════════════════════════════════════════════
-# 3 ROUTES: /api/history, /api/hu, /api/thongke
+# ROUTES
 # ═══════════════════════════════════════════════════════
+@app.route("/", methods=["GET"])
+def home():
+    return _json_response({
+        "status": "online",
+        "upstream": UPSTREAM_URL,
+        "endpoints": {
+            "history": "/api/history",
+            "hu": "/api/hu",
+            "thongke": "/api/thongke",
+        },
+    })
+
+
 @app.route("/api/history", methods=["GET"])
 def api_history():
     force = request.args.get("force") == "1"
@@ -433,7 +448,6 @@ def api_history():
         except ValueError:
             pass
 
-    # Trả về các phiên mới nhất trước theo mẫu
     out = [
         {
             "phien": str(r["phien"]),
